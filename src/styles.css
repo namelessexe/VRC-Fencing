@@ -53,3 +53,4 @@ input,select,textarea{background:#0b1634;color:var(--tx);border:1px solid #2d467
 .badge-champ{display:inline-block;font-size:11px;font-weight:700;padding:2px 10px;border-radius:999px;background:linear-gradient(135deg,#f6d977,#d9a521);color:#2a1d00;vertical-align:middle;letter-spacing:.02em}.prof .badge-champ{font-size:12px;padding:3px 12px;margin-left:6px}
 .badge-champ.elite{background:linear-gradient(110deg,#dff3ff 0%,#5bc0e8 35%,#dff3ff 55%,#5bc0e8 80%,#dff3ff 100%);background-size:220% 100%;color:#06183a;box-shadow:0 0 0 1px #9fdcf5,0 0 14px rgba(91,192,232,.55);animation:shimmer 3.5s linear infinite}.badge-champ.elite::before{content:"\2605  "}
 @keyframes shimmer{to{background-position:-220% 0}}
+.badge-cap{display:inline-block;font-size:11px;font-weight:700;padding:2px 10px;border-radius:999px;background:linear-gradient(135deg,#9bdcf7,#3a9ad9);color:#06183a;vertical-align:middle;margin-right:4px}
