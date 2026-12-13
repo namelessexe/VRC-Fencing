@@ -15,7 +15,7 @@ const fmt=(iso,tz)=>{const o={weekday:'short',month:'short',day:'numeric',hour:'
 const toUtc=(d,t,tz)=>{const [y,mo,da]=d.split('-').map(Number),[h,mi]=t.split(':').map(Number),base=Date.UTC(y,mo-1,da,h,mi)
  const off=x=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).formatToParts(new Date(x)).map(z=>[z.type,z.value]));return Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute)-x}
  return new Date(base-off(base-off(base)))}
-let ensured=false
+let ensured=false,busy=false
 export default function App(){
  const [route,setRoute]=useState(location.hash.slice(1)||'home')
  const [session,setSession]=useState(null),[ptab,setPtab]=useState('players'),[editId,setEditId]=useState(null),[pre,setPre]=useState(null),[lb,setLb]=useState(null),[pairs,setPairs]=useState(null)
@@ -63,14 +63,15 @@ export default function App(){
   rows.filter(m=>m.round===1&&m.winner).forEach(m=>{const t=rows.find(x=>x.round===2&&x.slot===Math.floor(m.slot/2));if(t)t[m.slot%2===0?'player_a':'player_b']=m.winner})
   return rows}
  const shuffle=async eid=>{
-  if(D.matches.some(m=>m.event_id===eid&&m.bout_id)&&!confirm('Results are already recorded. Reshuffle anyway? Recorded bouts stay on the leaderboard.'))return
+  if(D.matches.some(m=>m.event_id===eid&&m.bout_id)&&!confirm('Results are already recorded. Reshuffling starts the bracket over and removes those results from the leaderboard. Continue?'))return
   const ids=D.signups.filter(s=>s.event_id===eid).map(s=>s.player_id)
   if(ids.length<2)return alert('Need at least 2 signed-up players')
   for(let i=ids.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[ids[i],ids[j]]=[ids[j],ids[i]]}
   const rows=buildRows(eid,ids)
-  await sb.from('matches').delete().eq('event_id',eid)
+  await clearEventResults(eid);await sb.from('matches').delete().eq('event_id',eid)
   const {error}=await sb.from('matches').insert(rows);if(error)alert(error.message);load()}
- const setWinner=async(m,pid)=>{
+ const setWinner=async(m,pid)=>{if(busy)return;busy=true;try{await setWinnerInner(m,pid)}finally{busy=false}}
+ const setWinnerInner=async(m,pid)=>{
   const cnt=r=>D.matches.filter(x=>x.event_id===m.event_id&&x.round===r).length
   const nextOf=c=>D.matches.find(x=>x.event_id===c.event_id&&x.round===c.round+1&&x.slot===Math.floor(c.slot/2))
   const isBye=n=>2*n.slot+1>=cnt(n.round-1)
@@ -82,16 +83,17 @@ export default function App(){
   for(let c=m,n=nextOf(c);n;c=n,n=nextOf(c)){const patch=c.slot%2===0?{player_a:pid}:{player_b:pid};if(isBye(n))patch.winner=pid;await sb.from('matches').update(patch).eq('id',n.id);if(!isBye(n))break}
   load()}
  const Bracket=()=>{const eid=+arg,ev=D.events.find(e=>e.id===eid),su=D.signups.filter(s=>s.event_id===eid),saved=D.matches.filter(m=>m.event_id===eid),pv=!saved.length&&su.length>=2,ms=pv?buildRows(eid,su.map(s=>s.player_id)).map((m,i)=>({...m,id:'p'+i})):saved,joined=me&&su.some(s=>s.player_id===me.id)
-  const run=canRun(ev),tot=ms.reduce((a,m)=>Math.max(a,m.round),0),fin=ms.find(m=>m.round===tot&&m.winner)
+  const run=canRun(ev),keep=new Set(saved.map(m=>m.bout_id).filter(Boolean)),leftover=D.bouts.filter(b=>b.event_id===eid&&!keep.has(b.id)),tot=ms.reduce((a,m)=>Math.max(a,m.round),0),fin=ms.find(m=>m.round===tot&&m.winner)
   const mcard=(m,r)=><div className="match" key={m.id}>{['player_a','player_b'].map(k=>{const pid=m[k],can=!pv&&run&&m.player_a&&m.player_b&&pid
    return <div key={k} className={'slot'+(m.winner&&m.winner===pid?' win':m.winner&&pid?' lose':'')+(can?' click':'')} onClick={can?()=>setWinner(m,pid):undefined} title={can?'Click to mark as winner':undefined}>{pid?<>{name(pid)}{tOf(pid)&&<small className="tm">{tn(tOf(pid))}</small>}</>:<span className="sub">{r===1?'BYE':'TBD'}</span>}</div>})}</div>
   if(!ev)return <div className="empty">Event not found.</div>
   return <><p><a className="mono" href="#events">← All events</a></p><Head t={ev.title} s={ev.starts_at?'Starts '+fmt(ev.starts_at,myTz)+' (your time)':'Sign-ups and bracket'}/>
-  <div className="card"><b>Signed up ({su.length}/30)</b><p>{su.length?su.map(s=><span key={s.player_id} className="tag" style={{marginRight:6}}>{name(s.player_id)}{tOf(s.player_id)?' · '+tn(tOf(s.player_id)):''}</span>):<span className="sub">Nobody yet. (max 30)</span>}</p>
+  <div className="card"><b>Signed up ({su.length}/30)</b><p>{su.length?su.map(s=><span key={s.player_id} className="tag" style={{marginRight:6}}>{name(s.player_id)}{tOf(s.player_id)?' · '+tn(tOf(s.player_id)):''}{run&&<button className="xbtn" title="Remove from this event (no-show)" onClick={()=>removePlayer(eid,s.player_id)}>×</button>}</span>):<span className="sub">Nobody yet. (max 30)</span>}</p>
    {!session&&<button className="btn p sm" onClick={login}>Log in to sign up</button>}
    {me&&!joined&&<button className="btn p sm" onClick={()=>signup(eid,me.id)}>Sign up</button>}
    {joined&&<button className="btn sm" onClick={()=>withdraw(eid,me.id)}>Withdraw</button>}
    {run&&<><br/><select id="addp">{D.people.filter(p=>!su.some(s=>s.player_id===p.id)).map(p=><option key={p.id} value={p.id}>{p.discord_name}</option>)}</select><button className="btn sm" onClick={()=>{const v=document.getElementById('addp').value;if(v)signup(eid,v)}}>Add player</button><button className="btn p" onClick={()=>shuffle(eid)}>Shuffle and build bracket</button><button className="btn" onClick={()=>startEmptyPairs(su.length)}>Set matchups manually</button>{pv&&<button className="btn" onClick={()=>lockPreview(eid)}>Use this order</button>}</>}</div>
+  {run&&leftover.length>0&&<div className="card"><b>{leftover.length} result(s) count on the leaderboard but are not part of this bracket</b><p className="sub">This happens when a bracket is rebuilt after matches were played, or when a bout was recorded by hand. Check the list, then remove them.</p>{leftover.map(b=><div className="row" key={b.id}><span className="g">{name(b.player_a)} vs {name(b.player_b)} <span className="mono">won: {name(b.winner)}</span></span></div>)}<button className="btn p sm" onClick={()=>cleanLeftover(eid,leftover)}>Remove these results</button></div>}
   {run&&pairs&&<div className="card"><b>Edit pairings</b> <span className="sub">Choose who fights whom in round 1. Leave a side empty for a bye.</span><br/><span className="mono">Bracket size</span> <select value={pairs.length*2} onChange={e=>resizePairs(+e.target.value/2)}>{Array.from({length:15},(_,i)=>2*(i+1)).map(n=><option key={n} value={n}>{n} players</option>)}</select>
   {pairs.map((p,i)=><div className="row" key={i}><span className="mono">Match {i+1}</span>{['a','b'].map(k=><select key={k} value={p[k]} onChange={ev=>setPair(i,k,ev.target.value)}><option value="">Empty</option>{su.map(s=><option key={s.player_id} value={s.player_id} disabled={pairs.some((q,j)=>(j!==i&&(q.a===s.player_id||q.b===s.player_id))||(j===i&&q[k==='a'?'b':'a']===s.player_id))}>{name(s.player_id)}</option>)}</select>)}</div>)}
   <p className="sub">{su.filter(s=>!pairs.some(p=>p.a===s.player_id||p.b===s.player_id)).length} signed-up player(s) not placed.</p><button className="btn p sm" onClick={()=>savePairs(eid)}>Save pairings</button><button className="btn sm" onClick={()=>setPairs(null)}>Cancel</button></div>}
@@ -130,15 +132,33 @@ export default function App(){
  const resizePairs=n=>setPairs(p=>{const q=p.slice(0,n);while(q.length<n)q.push({a:'',b:''});return q})
  const setPair=(i,k,v)=>setPairs(p=>p.map((x,j)=>j===i?{...x,[k]:v}:x))
  const savePairs=async eid=>{
-  if(D.matches.some(m=>m.event_id===eid&&m.bout_id)&&!confirm('Results are already recorded. Changing pairings resets the bracket. Recorded bouts stay on the leaderboard. Continue?'))return
+  if(D.matches.some(m=>m.event_id===eid&&m.bout_id)&&!confirm('Results are already recorded. Changing pairings starts the bracket over and removes those results from the leaderboard. Continue?'))return
   const cl=pairs.map(p=>p.a?p:{a:p.b,b:''}),cs=[cl.length];while(cs[cs.length-1]>1)cs.push(Math.ceil(cs[cs.length-1]/2))
   const rows=[];cs.forEach((c,ri)=>{for(let s=0;s<c;s++)rows.push({event_id:eid,round:ri+1,slot:s,player_a:null,player_b:null,winner:null})})
   cl.forEach((p,s)=>{const m=rows.find(x=>x.round===1&&x.slot===s);m.player_a=p.a||null;m.player_b=p.b||null;if(p.a&&!p.b)m.winner=p.a})
   const prop=m=>{if(!m.winner)return;const n=rows.find(x=>x.round===m.round+1&&x.slot===Math.floor(m.slot/2));if(!n)return;n[m.slot%2===0?'player_a':'player_b']=m.winner;if(2*n.slot+1>=cs[m.round-1]){n.winner=m.winner;prop(n)}}
   rows.filter(m=>m.round===1).forEach(prop)
-  await sb.from('matches').delete().eq('event_id',eid)
+  await clearEventResults(eid);await sb.from('matches').delete().eq('event_id',eid)
   const {error}=await sb.from('matches').insert(rows);if(error)return alert(error.message);setPairs(null);load()}
- const lockPreview=async eid=>{const ids=D.signups.filter(s=>s.event_id===eid).map(s=>s.player_id);if(ids.length<2)return;await sb.from('matches').delete().eq('event_id',eid);const {error}=await sb.from('matches').insert(buildRows(eid,ids));if(error)alert(error.message);load()}
+ const clearEventResults=async eid=>{const ids=D.matches.filter(m=>m.event_id===eid&&m.bout_id).map(m=>m.bout_id);if(ids.length)await sb.from('bouts').delete().in('id',ids)}
+ const cleanLeftover=async(eid,list)=>{if(!confirm('Remove '+list.length+' result(s) that are not part of this bracket? They stop counting on the leaderboard.'))return;const {error}=await sb.from('bouts').delete().in('id',list.map(b=>b.id));if(error)alert(error.message);load()}
+ const walkover=async(m,w)=>{
+  const cnt=r=>D.matches.filter(x=>x.event_id===m.event_id&&x.round===r).length
+  const nextOf=c=>D.matches.find(x=>x.event_id===c.event_id&&x.round===c.round+1&&x.slot===Math.floor(c.slot/2))
+  const isBye=n=>2*n.slot+1>=cnt(n.round-1)
+  for(let c=m,n=nextOf(c);n;c=n,n=nextOf(c)){if(n.winner&&!isBye(n)){alert('The next round has already been played, so this match cannot be changed.');return false};if(!isBye(n))break}
+  await sb.from('matches').update({winner:w,bout_id:null}).eq('id',m.id)
+  for(let c=m,n=nextOf(c);n;c=n,n=nextOf(c)){const patch=c.slot%2===0?{player_a:w}:{player_b:w};if(isBye(n))patch.winner=w;await sb.from('matches').update(patch).eq('id',n.id);if(!isBye(n))break}
+  return true}
+ const removePlayer=async(eid,pid)=>{
+  if(!confirm('Remove '+name(pid)+' from this event? If they are in a match, their opponent advances without a recorded win.'))return
+  const cur=D.matches.filter(m=>m.event_id===eid&&(m.player_a===pid||m.player_b===pid)&&!m.winner).sort((x,y)=>x.round-y.round)[0]
+  if(cur){const opp=cur.player_a===pid?cur.player_b:cur.player_a
+   if(!opp){alert('Their opponent is not decided yet. Remove them once that match is set, or use Set matchups manually.');return}
+   if(!await walkover(cur,opp))return}
+  const {error}=await sb.from('event_signups').delete().match({event_id:eid,player_id:pid})
+  if(error)alert(error.message);load()}
+ const lockPreview=async eid=>{const ids=D.signups.filter(s=>s.event_id===eid).map(s=>s.player_id);if(ids.length<2)return;await clearEventResults(eid);await sb.from('matches').delete().eq('event_id',eid);const {error}=await sb.from('matches').insert(buildRows(eid,ids));if(error)alert(error.message);load()}
  const pendingReqs=owner?D.reqs.filter(r=>r.status==='pending').length:0
  const decide=async(id,yes)=>{const {error}=await sb.rpc('decide_team_change',{req_id:id,approve:yes});if(error)alert(error.message);load()}
  const teamCard=u=>{const mine=D.reqs.filter(r=>r.player_id===u.id),pend=mine.find(r=>r.status==='pending'),last=mine.find(r=>r.status!=='pending')
