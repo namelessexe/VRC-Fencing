@@ -93,6 +93,7 @@ export default function App(){
    {me&&!joined&&<button className="btn p sm" onClick={()=>signup(eid,me.id)}>Sign up</button>}
    {joined&&<button className="btn sm" onClick={()=>withdraw(eid,me.id)}>Withdraw</button>}
    {run&&<><br/><select id="addp">{D.people.filter(p=>!su.some(s=>s.player_id===p.id)).map(p=><option key={p.id} value={p.id}>{p.discord_name}</option>)}</select><button className="btn sm" onClick={()=>{const v=document.getElementById('addp').value;if(v)signup(eid,v)}}>Add player</button><button className="btn p" onClick={()=>shuffle(eid)}>Shuffle and build bracket</button><button className="btn" onClick={()=>startEmptyPairs(su.length)}>Set matchups manually</button>{pv&&<button className="btn" onClick={()=>lockPreview(eid)}>Use this order</button>}</>}</div>
+  {run&&!pv&&ms.length>0&&<div className="card"><b>Substitute a player</b> <span className="sub">Use this when someone leaves during the event. The new player takes over their upcoming match.</span><br/><select id="subout"><option value="">Player who left</option>{[...new Set(ms.filter(m=>!m.winner).flatMap(m=>[m.player_a,m.player_b]).filter(Boolean))].map(id=><option key={id} value={id}>{name(id)}</option>)}</select><select id="subin"><option value="">New player</option>{D.people.filter(p=>!ms.some(m=>m.player_a===p.id||m.player_b===p.id)).map(p=><option key={p.id} value={p.id}>{p.discord_name}{su.some(s=>s.player_id===p.id)?' (signed up)':''}</option>)}</select><button className="btn p sm" onClick={()=>subPlayer(eid,document.getElementById('subout').value,document.getElementById('subin').value)}>Substitute</button></div>}
   {run&&leftover.length>0&&<div className="card"><b>{leftover.length} result(s) count on the leaderboard but are not part of this bracket</b><p className="sub">This happens when a bracket is rebuilt after matches were played, or when a bout was recorded by hand. Check the list, then remove them.</p>{leftover.map(b=><div className="row" key={b.id}><span className="g">{name(b.player_a)} vs {name(b.player_b)} <span className="mono">won: {name(b.winner)}</span></span></div>)}<button className="btn p sm" onClick={()=>cleanLeftover(eid,leftover)}>Remove these results</button></div>}
   {run&&pairs&&<div className="card"><b>Edit pairings</b> <span className="sub">Choose who fights whom in round 1. Leave a side empty for a bye.</span><br/><span className="mono">Bracket size</span> <select value={pairs.length*2} onChange={e=>resizePairs(+e.target.value/2)}>{Array.from({length:15},(_,i)=>2*(i+1)).map(n=><option key={n} value={n}>{n} players</option>)}</select>
   {pairs.map((p,i)=><div className="row" key={i}><span className="mono">Match {i+1}</span>{['a','b'].map(k=><select key={k} value={p[k]} onChange={ev=>setPair(i,k,ev.target.value)}><option value="">Empty</option>{su.map(s=><option key={s.player_id} value={s.player_id} disabled={pairs.some((q,j)=>(j!==i&&(q.a===s.player_id||q.b===s.player_id))||(j===i&&q[k==='a'?'b':'a']===s.player_id))}>{name(s.player_id)}</option>)}</select>)}</div>)}
@@ -142,6 +143,20 @@ export default function App(){
   const {error}=await sb.from('matches').insert(rows);if(error)return alert(error.message);setPairs(null);load()}
  const clearEventResults=async eid=>{const ids=D.matches.filter(m=>m.event_id===eid&&m.bout_id).map(m=>m.bout_id);if(ids.length)await sb.from('bouts').delete().in('id',ids)}
  const cleanLeftover=async(eid,list)=>{if(!confirm('Remove '+list.length+' result(s) that are not part of this bracket? They stop counting on the leaderboard.'))return;const {error}=await sb.from('bouts').delete().in('id',list.map(b=>b.id));if(error)alert(error.message);load()}
+ const subPlayer=async(eid,outId,inId)=>{
+  if(!outId||!inId)return alert('Choose the player who left and the new player.')
+  const mine=D.matches.filter(m=>m.event_id===eid)
+  if(mine.some(m=>m.player_a===inId||m.player_b===inId))return alert('That player is already in this bracket.')
+  const targets=mine.filter(m=>!m.winner&&(m.player_a===outId||m.player_b===outId))
+  const byes=mine.filter(m=>m.winner===outId&&!m.bout_id&&(m.player_a===outId||m.player_b===outId)&&(!m.player_a||!m.player_b))
+  if(!targets.length)return alert(name(outId)+' has no upcoming match to hand over.')
+  if(!confirm(name(inId)+' will take '+name(outId)+"'s place in the upcoming match(es). Continue?"))return
+  const put=(m,id)=>m.player_a===outId?{player_a:id}:{player_b:id}
+  for(const m of targets){const r=await sb.from('matches').update(put(m,inId)).eq('id',m.id);if(r.error)return alert(r.error.message)}
+  for(const m of byes){await sb.from('matches').update({...put(m,inId),winner:inId}).eq('id',m.id)}
+  await sb.from('event_signups').delete().match({event_id:eid,player_id:outId})
+  const ins=await sb.from('event_signups').insert({event_id:eid,player_id:inId});if(ins.error&&ins.error.code!=='23505')alert(ins.error.message)
+  load()}
  const walkover=async(m,w)=>{
   const cnt=r=>D.matches.filter(x=>x.event_id===m.event_id&&x.round===r).length
   const nextOf=c=>D.matches.find(x=>x.event_id===c.event_id&&x.round===c.round+1&&x.slot===Math.floor(c.slot/2))
